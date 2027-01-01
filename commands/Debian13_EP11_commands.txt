@@ -1,0 +1,83 @@
+Debian 13 Home Lab - Episode 11: Auditd and AppArmor
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/pFmg7BJ2XS4
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+=== Lab 1: Install auditd (DEB01) ===
+sudo apt install auditd
+systemctl status auditd
+sudo tail -n 2 /var/log/audit/audit.log
+
+File /etc/audit/auditd.conf, size and number of files:
+max_log_file = 8
+num_logs = 5
+
+=== Lab 2: Search with ausearch ===
+Do not forget -i. It turns numbers into names.
+sudo ausearch -m USER_LOGIN -sv no -ts today -i
+sudo ausearch -ul labadmin -ts today -i
+sudo ausearch -m USER_CMD -ts today -i
+sudo ausearch -ts recent -i
+sudo ausearch -k user-change -i
+
+=== Lab 3: Reports with aureport ===
+sudo aureport --summary
+sudo aureport -au -i --start today
+sudo aureport -l -i --start this-week
+sudo aureport -au --failed --summary -i
+sudo aureport -x --summary
+
+=== Lab 4: Your own rules ===
+File /etc/audit/rules.d/lab.rules:
+-w /etc/passwd -p wa -k user-change
+-w /etc/shadow -p wa -k user-change
+-w /etc/sudoers.d/ -p wa -k sudo-change
+-w /etc/ssh/ -p wa -k ssh-change
+-a always,exit -F arch=b64 -S execve -F euid=0 \
+   -F auid>=1000 -F auid!=unset -k root-cmd
+  The form with -w still works, but the manual calls it deprecated.
+  auditctl shows an error for the last rule? Write it as one line, without the backslash.
+
+sudo augenrules --load
+sudo auditctl -l
+
+Who changed the file? Window 1:
+sudo nano /etc/ssh/sshd_config.d/10-lab.conf
+Window 2:
+sudo ausearch -k ssh-change -i -ts recent
+sudo aureport -k -i --start today
+sudo ausearch -ua 1000 -k ssh-change -i
+
+=== Lab 5: AppArmor ===
+sudo aa-status
+sudo apt install apparmor-utils apparmor-profiles
+ls /etc/apparmor.d/
+
+Change the mode (example):
+sudo aa-complain /etc/apparmor.d/bin.ping
+sudo aa-enforce /etc/apparmor.d/bin.ping
+
+Was something blocked?
+sudo grep DENIED /var/log/audit/audit.log
+
+=== Lab 6: A profile for your program ===
+File /usr/local/bin/hello.sh:
+#!/bin/bash
+cat /etc/hostname
+date >> /var/log/hello.log
+
+sudo chmod 755 /usr/local/bin/hello.sh
+
+Window 1:
+sudo aa-genprof /usr/local/bin/hello.sh
+  S = scan, A = allow, D = deny, F = finish
+Window 2:
+sudo /usr/local/bin/hello.sh
+
+The slow and safe way:
+sudo aa-autodep /usr/local/bin/hello.sh
+  Some days later:
+sudo aa-logprof
+  No more questions?
+sudo aa-enforce /usr/local/bin/hello.sh

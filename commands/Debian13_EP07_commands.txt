@@ -1,0 +1,99 @@
+Debian 13 Home Lab - Episode 07: Logs and web admin tools
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/zOhUbdft0LU
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+DEB01 is the log server (192.168.10.70), DEB02 is the sender (192.168.10.71).
+
+=== Lab 1: Find the error ===
+journalctl -u ssh
+journalctl -S "1 hour ago"
+journalctl -p err -b
+journalctl -g "Failed"
+journalctl -f
+journalctl -u ssh -p err -S today
+
+A real example:
+systemctl status ssh
+sudo journalctl -u ssh -S "10 min ago"
+sudo journalctl -u ssh -f
+
+=== Lab 2: How much and how long ===
+journalctl --disk-usage
+ls -d /var/log/journal
+sudo mkdir -p /etc/systemd/journald.conf.d
+
+File /etc/systemd/journald.conf.d/lab.conf:
+[Journal]
+Storage=persistent
+SystemMaxUse=500M
+MaxRetentionSec=1month
+
+sudo systemctl restart systemd-journald
+Disk full now?
+sudo journalctl --vacuum-size=200M
+
+=== Lab 3: Central log server ===
+Do not open port 514 to the internet. It is not encrypted.
+
+DEB01:
+sudo apt install rsyslog
+File /etc/rsyslog.d/10-receive.conf:
+module(load="imtcp")
+input(type="imtcp" port="514")
+
+sudo systemctl restart rsyslog
+sudo ss -tlnp | grep 514
+
+DEB02:
+sudo apt install rsyslog
+File /etc/rsyslog.d/90-send.conf:
+*.* action(
+    type="omfwd" target="192.168.10.70"
+    port="514" protocol="tcp"
+    queue.type="LinkedList"
+    queue.filename="send"
+    queue.saveOnShutdown="on"
+    action.resumeRetryCount="-1")
+
+sudo systemctl restart rsyslog
+logger "Hello from DEB02"
+
+DEB01, test:
+sudo tail -n 3 /var/log/syslog
+sudo ss -tnp | grep 514
+
+=== Lab 4: Performance ===
+sudo apt install sysstat
+sudo systemctl enable --now sysstat
+  No data after some time? Check ENABLED="true" in /etc/default/sysstat.
+sar -u          # processor today
+sar -r          # memory
+sar -d -p       # disks
+sar -n DEV      # network
+sar -u -f /var/log/sysstat/sa21
+  sa21 is the 21st of the month. Wait ten minutes after the installation.
+
+Right now:
+mpstat -P ALL 2
+iostat -xz 2
+pidstat 2
+free -h
+
+=== Lab 5: Cockpit (DEB01) ===
+sudo apt install cockpit
+sudo systemctl enable --now cockpit.socket
+Browser: https://192.168.10.70:9090
+Login: labadmin, then "Turn on administrative access"
+
+=== Lab 6: Webmin and Usermin ===
+Not a Debian package: you must update it yourself.
+wget https://www.webmin.com/download/deb/webmin-current.deb
+sudo apt install ./webmin-current.deb
+echo "allow=127.0.0.1 192.168.10.0/24" | \
+    sudo tee -a /etc/webmin/miniserv.conf
+sudo systemctl restart webmin
+Browser: https://192.168.10.70:10000
+
+Usermin, the same steps: file usermin-current.deb, configuration /etc/usermin/miniserv.conf (add also denyusers=root), port 20000

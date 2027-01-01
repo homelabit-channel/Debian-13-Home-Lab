@@ -1,0 +1,143 @@
+Debian 13 Home Lab - Episode 13: VPN: WireGuard and OpenVPN
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/q5MC6EToM5Y
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+vpn.example.com is an example. Use your own public name or address.
+Router: forward UDP 51820 (WireGuard) and UDP 1194 (OpenVPN) to 192.168.10.70.
+Private keys, .conf and .ovpn files of clients are secret. Never put them on GitHub or in an e-mail.
+Forwarding must be on (Episode 09, Lab 3):
+sysctl net.ipv4.ip_forward
+  Result: net.ipv4.ip_forward = 1
+
+=== Lab 1: WireGuard server (DEB01) ===
+sudo apt install wireguard
+sudo -i
+cd /etc/wireguard; umask 077
+wg genkey | tee server.key | wg pubkey > server.pub
+
+File /etc/wireguard/wg0.conf:
+[Interface]
+Address = 10.8.0.1/24
+ListenPort = 51820
+PrivateKey = (text from server.key)
+PostUp = iptables -t nat -A POSTROUTING -o ens18 -j MASQUERADE
+PostDown = iptables -t nat -D POSTROUTING -o ens18 -j MASQUERADE
+
+ufw allow 51820/udp
+ufw route allow in on wg0 out on ens18
+systemctl enable --now wg-quick@wg0
+
+=== Lab 2: Linux client ===
+On the client, make the keys in the same way:
+sudo apt install wireguard
+sudo -i
+cd /etc/wireguard; umask 077
+wg genkey | tee client.key | wg pubkey > client.pub
+
+Client, file /etc/wireguard/wg0.conf:
+[Interface]
+Address = 10.8.0.2/24
+PrivateKey = (text from client.key)
+[Peer]
+PublicKey = (text from server.pub)
+Endpoint = vpn.example.com:51820
+AllowedIPs = 10.8.0.0/24, 192.168.10.0/24
+PersistentKeepalive = 25
+  Test from inside the lab? Then leave 192.168.10.0/24 out of AllowedIPs.
+
+DEB01, add to /etc/wireguard/wg0.conf:
+[Peer]
+PublicKey = (text from client.pub)
+AllowedIPs = 10.8.0.2/32
+
+DEB01:
+systemctl restart wg-quick@wg0
+
+Client:
+sudo wg-quick up wg0
+sudo wg show
+ping 10.8.0.1
+ping 192.168.10.10
+No handshake? Check the keys and UDP port 51820.
+
+=== Lab 3: Windows and your phone ===
+Windows: install from wireguard.com, "Add empty tunnel", then:
+[Interface]
+PrivateKey = (made by the program)
+Address = 10.8.0.3/24
+[Peer]
+  The same lines as on Linux. Add the peer with 10.8.0.3/32 on DEB01.
+
+Phone, show a QR code:
+sudo apt install qrencode
+qrencode -t ansiutf8 < phone.conf
+Delete phone.conf after the scan. It has a private key.
+
+=== Lab 4: OpenVPN server (DEB01, as root) ===
+apt install openvpn easy-rsa
+cp -r /usr/share/easy-rsa /etc/openvpn/ca
+cd /etc/openvpn/ca
+./easyrsa init-pki
+./easyrsa build-ca
+./easyrsa build-server-full server nopass
+./easyrsa build-client-full client01 nopass
+openvpn --genkey secret /etc/openvpn/server/tc.key
+
+File /etc/openvpn/server/server.conf:
+port 1194
+proto udp
+dev tun
+ca ca.crt
+cert server.crt
+key server.key
+dh none
+tls-crypt tc.key
+server 10.9.0.0 255.255.255.0
+push "route 192.168.10.0 255.255.255.0"
+keepalive 10 120
+persist-key
+persist-tun
+  Test from inside the lab? Then leave out the push line.
+
+cd /etc/openvpn/ca/pki
+cp ca.crt issued/server.crt private/server.key ../../server/
+ufw allow 1194/udp
+ufw route allow in on tun0 out on ens18
+systemctl enable --now openvpn-server@server
+
+Masquerade also for 10.9.0.0/24, in the *nat block of /etc/ufw/before.rules (Episode 09):
+-A POSTROUTING -s 10.9.0.0/24 -o ens18 -j MASQUERADE
+ufw reload
+
+=== Lab 5 and 6: OpenVPN clients ===
+File client01.ovpn. Put the complete text of each file between the two tags:
+client
+dev tun
+remote vpn.example.com 1194 udp
+remote-cert-tls server
+<ca>  (ca.crt)  </ca>
+<cert>  (client01.crt)  </cert>
+<key>  (client01.key)  </key>
+<tls-crypt>  (tc.key)  </tls-crypt>
+
+Linux client:
+sudo apt install openvpn
+sudo cp client01.ovpn /etc/openvpn/client/client01.conf
+sudo systemctl enable --now openvpn-client@client01
+ip addr show tun0
+
+=== A laptop is stolen (DEB01, as root) ===
+WireGuard: delete the [Peer] block of this client.
+nano /etc/wireguard/wg0.conf
+systemctl restart wg-quick@wg0
+
+OpenVPN:
+cd /etc/openvpn/ca
+./easyrsa revoke client01
+./easyrsa gen-crl
+cp pki/crl.pem /etc/openvpn/server/
+echo "crl-verify crl.pem" >> /etc/openvpn/server/server.conf
+systemctl restart openvpn-server@server
+The CRL is valid for 180 days by default. Create it again in time (gen-crl and cp), or no client can connect.

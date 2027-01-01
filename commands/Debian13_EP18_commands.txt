@@ -1,0 +1,132 @@
+Debian 13 Home Lab - Episode 18: Samba and FTP
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/UfsX_mNEEsI
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+=== Lab 1: A public folder (DEB01) ===
+sudo apt install samba
+sudo mkdir -p /data/public
+sudo chown nobody:nogroup /data/public
+
+File /etc/samba/smb.conf:
+[global]
+  server min protocol = SMB3
+  map to guest = Bad User
+[public]
+  path = /data/public
+  guest ok = yes
+  guest only = yes
+  read only = no
+
+testparm -s
+sudo systemctl restart smbd
+sudo ufw allow from 192.168.10.0/24 to any port 445 proto tcp
+Windows 11 Pro blocks guest access by default. Lab 2 is the better way.
+
+=== Lab 2: A private folder for a group (DEB01) ===
+sudo groupadd staff01
+sudo usermod -aG staff01 opsuser
+sudo mkdir /data/team
+sudo chgrp staff01 /data/team
+sudo chmod 2770 /data/team
+sudo smbpasswd -a opsuser
+
+Add to /etc/samba/smb.conf:
+[team]
+  path = /data/team
+  valid users = @staff01
+  read only = no
+  create mask = 0660
+  directory mask = 2770
+
+testparm -s
+sudo systemctl restart smbd
+
+=== Lab 3: Connect ===
+Windows:
+net use T: \\192.168.10.70\team /user:opsuser *
+Windows says no? Delete the old login:
+net use * /delete
+
+Linux client:
+sudo apt install smbclient cifs-utils && sudo mkdir -p /mnt/team
+smbclient //192.168.10.70/team -U opsuser
+
+File /root/.smb (then: sudo chmod 600 /root/.smb):
+username=opsuser
+password=...
+
+sudo mount -t cifs //192.168.10.70/team /mnt/team \
+      -o credentials=/root/.smb,uid=1000,vers=3.1.1
+
+Who is connected? (DEB01)
+sudo smbstatus
+sudo pdbedit -L
+testparm -s
+sudo ls /var/log/samba/
+Lock one user:
+sudo smbpasswd -d opsuser
+
+=== Lab 4: vsftpd (DEB01) ===
+sudo apt install vsftpd
+
+File /etc/vsftpd.conf:
+anonymous_enable=NO
+local_enable=YES
+write_enable=YES
+chroot_local_user=YES
+allow_writeable_chroot=YES
+pasv_min_port=30000
+pasv_max_port=30100
+userlist_enable=YES
+userlist_deny=NO
+userlist_file=/etc/vsftpd.userlist
+
+echo opsuser | sudo tee /etc/vsftpd.userlist
+sudo systemctl restart vsftpd
+sudo ufw allow from 192.168.10.0/24 to any port 21,30000:30100 proto tcp
+
+=== Lab 5: ProFTPD (DEB01) ===
+Only one FTP server on port 21:
+sudo systemctl disable --now vsftpd
+sudo apt install proftpd-core
+
+File /etc/proftpd/conf.d/lab.conf:
+DefaultRoot ~
+PassivePorts 30000 30100
+RequireValidShell on
+<Directory /home/*/upload>
+  <Limit READ DELE>
+    DenyAll
+  </Limit>
+</Directory>
+
+sudo proftpd -t && sudo systemctl restart proftpd
+
+=== Lab 6: With encryption ===
+The certificate deb01.crt comes from Episode 10.
+vsftpd, add to /etc/vsftpd.conf, then restart vsftpd:
+ssl_enable=YES
+force_local_logins_ssl=YES
+force_local_data_ssl=YES
+rsa_cert_file=/etc/ssl/certs/deb01.crt
+rsa_private_key_file=/etc/ssl/private/deb01.key
+
+ProFTPD:
+sudo apt install proftpd-mod-crypto
+sudo nano /etc/proftpd/modules.conf    # LoadModule mod_tls.c
+sudo nano /etc/proftpd/proftpd.conf    # Include /etc/proftpd/tls.conf
+File /etc/proftpd/tls.conf:
+TLSEngine on
+TLSRequired on
+TLSRSACertificateFile /etc/ssl/certs/deb01.crt
+TLSRSACertificateKeyFile /etc/ssl/private/deb01.key
+
+sudo proftpd -t && sudo systemctl restart proftpd
+
+Clients:
+lftp -u opsuser ftp://192.168.10.70
+lftp -e "set ftp:ssl-force true" -u opsuser 192.168.10.70
+  Copy a folder, inside lftp: mirror -R docs upload
+Windows: WinSCP or FileZilla, FTP with explicit TLS

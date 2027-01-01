@@ -1,0 +1,104 @@
+Debian 13 Home Lab - Episode 15: DNS with BIND, part 2
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/LZYt1z9GJwQ
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+DEB01 (192.168.10.70) is the primary, DEB02 (192.168.10.71) the secondary. The clocks must be right on both.
+
+=== Lab 2 first: The key (DEB01) ===
+sudo sh -c "tsig-keygen xfer > /etc/bind/xfer.key"
+sudo chown bind:bind /etc/bind/xfer.key
+sudo chmod 640 /etc/bind/xfer.key
+sudo cat /etc/bind/xfer.key
+  This key is secret.
+
+Copy it to DEB02:
+sudo cat /etc/bind/xfer.key | \
+      ssh deb02 "cat > xfer.key"
+
+DEB02, move it and set the same rights:
+sudo apt install bind9 bind9-dnsutils
+sudo mv ~/xfer.key /etc/bind/xfer.key
+sudo chown bind:bind /etc/bind/xfer.key
+sudo chmod 640 /etc/bind/xfer.key
+
+=== Lab 1: Primary (DEB01) ===
+File /etc/bind/named.conf.local:
+include "/etc/bind/xfer.key";
+zone "lab.homelabit.local" {
+  type primary;
+  file "/etc/bind/db.lab";
+  allow-transfer { key xfer; };
+  also-notify { 192.168.10.71 key xfer; };
+};
+
+File /etc/bind/db.lab, new serial and a second NS record:
+       2026122301 3600 900 604800 300 )
+@      IN NS  deb01.lab.homelabit.local.
+@      IN NS  deb02.lab.homelabit.local.
+Do the same for the reverse zone.
+
+sudo named-checkconf && sudo rndc reload
+
+=== Lab 1: Secondary (DEB02) ===
+Copy named.conf.options and the forward zone for DC01 from DEB01 too.
+File /etc/bind/named.conf.local:
+include "/etc/bind/xfer.key";
+zone "lab.homelabit.local" {
+  type secondary;
+  primaries { 192.168.10.70 key xfer; };
+  file "/var/cache/bind/db.lab";
+};
+
+sudo named-checkconf && sudo rndc reload
+sudo journalctl -u named -g "transfer"
+  Result: Transfer status: success
+
+Test, one server is down:
+dig @192.168.10.70 lab.homelabit.local SOA +short
+dig @192.168.10.71 lab.homelabit.local SOA +short
+DEB01:
+sudo systemctl stop named
+Client (with nameserver .70 and .71):
+ping -c 1 deb03.lab.homelabit.local
+DEB01, start it again:
+sudo systemctl start named
+
+=== Lab 3: SPF and DMARC ===
+Zone file of example.com (an example, needs a real public domain):
+@       IN MX  10 mail.example.com.
+mail    IN A   203.0.113.10
+@       IN TXT "v=spf1 mx -all"
+_dmarc  IN TXT "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
+
+dig example.com TXT +short
+dig _dmarc.example.com TXT +short
+A wrong SPF record can stop your own mail. Start soft.
+
+=== Lab 4: DNS over HTTPS (DEB01) ===
+sudo mkdir /etc/bind/tls
+sudo cp /etc/ssl/certs/deb01.crt /etc/ssl/private/deb01.key \
+      /etc/bind/tls/
+sudo chown -R bind:bind /etc/bind/tls
+
+File /etc/bind/named.conf.options. Put the two listen-on lines into the options block that you already have:
+tls lab-tls {
+  cert-file "/etc/bind/tls/deb01.crt";
+  key-file "/etc/bind/tls/deb01.key"; };
+http lab-doh { endpoints { "/dns-query"; }; };
+options {
+   listen-on { any; };
+   listen-on port 443 tls lab-tls http lab-doh { any; };
+};
+  Port 443 in use? Take 8443.
+
+sudo named-checkconf
+sudo systemctl restart named
+sudo ufw allow from 192.168.10.0/24 to any port 443 proto tcp
+
+=== Lab 5: The client (LNX01) ===
+Trust the certificate first (Episode 10).
+dig @192.168.10.70 +https \
+      deb02.lab.homelabit.local
+Address for Firefox and Windows 11: https://deb01.homelabit.local/dns-query

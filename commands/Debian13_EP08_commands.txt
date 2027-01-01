@@ -1,0 +1,79 @@
+Debian 13 Home Lab - Episode 08: Desktops and remote access
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/Pm7QKKe1pJI
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+We test on DEB02 (192.168.10.71), not on DEB01: 4 cores, 4 GB memory, 15 GB free disk.
+
+=== Lab 1: GNOME (DEB02) ===
+sudo apt update
+sudo apt install task-gnome-desktop
+sudo systemctl set-default graphical.target
+sudo reboot
+
+Back to text mode later:
+sudo systemctl set-default multi-user.target
+
+=== Lab 2 and 3: The other desktops ===
+Snapshot, install one, set graphical, reboot. Then go back and try the next one.
+sudo apt install task-kde-desktop
+sudo apt install task-xfce-desktop
+sudo apt install task-mate-desktop
+sudo apt install task-cinnamon-desktop
+sudo apt install budgie-desktop lightdm
+
+=== Desktop on, DNS broken? ===
+ping homelabit.local
+  Result with the problem: Name or service not known
+
+File /etc/nsswitch.conf, before:
+hosts: files mdns4_minimal [NOTFOUND=return] dns
+After:
+hosts: files mdns4_minimal dns
+
+=== Lab 4: RDP with GNOME ===
+Settings > System > Remote Desktop: switch on Remote Login, set user and password.
+
+The same for sharing, with commands (use your own USER and PASSWORD):
+grdctl rdp set-credentials USER PASSWORD
+grdctl rdp enable
+grdctl status
+
+Windows:
+mstsc /v:192.168.10.71
+
+=== Lab 5: VNC through an SSH tunnel ===
+DEB02, as labadmin, never as root:
+sudo apt install task-xfce-desktop \
+      tigervnc-standalone-server tigervnc-tools
+vncpasswd
+tigervncserver :1 -localhost yes \
+      -xstartup /usr/bin/startxfce4
+
+Your computer:
+ssh -N -L 5901:localhost:5901 \
+      labadmin@192.168.10.71
+VNC viewer: localhost:5901
+
+Show the sessions, stop the session:
+tigervncserver -list
+tigervncserver -kill :1
+
+=== Lab 6: The desktop in your browser ===
+The VNC server from Lab 5 must be running. DEB02:
+sudo apt install novnc websockify
+websockify --web=/usr/share/novnc \
+      127.0.0.1:6080 localhost:5901
+
+Your computer:
+ssh -N -L 6080:localhost:6080 \
+      labadmin@192.168.10.71
+Browser: http://localhost:6080/vnc.html
+
+=== Something does not work? ===
+systemctl get-default
+ss -tln | grep 3389
+tigervncserver -list
+loginctl list-sessions
+Black screen? Log out on the console, then start VNC again.

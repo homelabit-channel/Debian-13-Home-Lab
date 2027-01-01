@@ -1,0 +1,103 @@
+Debian 13 Home Lab - Episode 19: Debian and Active Directory
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/MAqQeWQbxOo
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+DC01 is the Windows domain controller from the Windows series. The user anna is an example, take a user from your domain.
+DEB03 (192.168.10.72) is new: clone a clean server without BIND, because Samba needs port 53.
+
+=== Lab 1: Join the Windows domain (DEB02) ===
+File /etc/resolv.conf:
+nameserver 192.168.10.10
+search homelabit.local
+
+sudo apt install realmd sssd sssd-tools adcli \
+      libnss-sss libpam-sss samba-common-bin packagekit
+sudo realm discover homelabit.local
+sudo realm join --membership-software=samba \
+      -U Administrator homelabit.local
+sudo pam-auth-update --enable mkhomedir
+id anna@homelabit.local
+
+Who may log in? Close first, then open for one group:
+sudo realm deny --all
+sudo realm permit -g linux-admins@homelabit.local
+
+File /etc/sssd/sssd.conf, for short names:
+use_fully_qualified_names = False
+fallback_homedir = /home/%u
+
+sudo systemctl restart sssd
+sudo visudo -f /etc/sudoers.d/linux-admins
+  Content:
+%linux-admins ALL=(ALL:ALL) ALL
+
+=== Lab 2: A file server in the domain ===
+Use a fresh machine. Do not use SSSD and Winbind on one server.
+sudo apt install samba winbind libnss-winbind libpam-winbind krb5-user
+
+File /etc/samba/smb.conf:
+[global]
+  security = ads
+  realm = HOMELABIT.LOCAL
+  workgroup = HOMELABIT
+  idmap config * : backend = tdb
+  idmap config * : range = 3000-7999
+  idmap config HOMELABIT : backend = rid
+  idmap config HOMELABIT : range = 10000-999999
+  winbind use default domain = yes
+[team]
+  path = /data/team
+  valid users = @"HOMELABIT\staff01"
+
+sudo net ads join -U Administrator
+sudo nano /etc/nsswitch.conf      # passwd, group: files winbind
+sudo systemctl restart smbd winbind
+wbinfo -u && getent passwd anna
+sudo install -d -g staff01 -m 2770 /data/team
+
+=== Lab 3: Your own domain controller (DEB03) ===
+Never use the name of an existing domain.
+sudo apt install samba-ad-dc krb5-user smbclient bind9-dnsutils
+sudo nano /etc/hosts   # .72 deb03.smb.homelabit.local deb03
+sudo systemctl disable --now smbd nmbd winbind
+sudo mv /etc/samba/smb.conf /etc/samba/smb.conf.old
+sudo samba-tool domain provision --use-rfc2307 --interactive
+  Realm: SMB.HOMELABIT.LOCAL
+  Domain: SMBLAB
+  Role: dc
+  DNS: SAMBA_INTERNAL
+  Forwarder: 192.168.10.70
+
+sudo cp /var/lib/samba/private/krb5.conf /etc/krb5.conf
+sudo systemctl unmask samba-ad-dc
+sudo systemctl enable --now samba-ad-dc
+echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
+sudo ufw allow from 192.168.10.0/24    # if UFW is on
+
+Is the domain healthy?
+sudo samba-tool domain level show
+dig @127.0.0.1 _ldap._tcp.smb.homelabit.local SRV +short
+kinit administrator && klist
+smbclient -L localhost -U administrator
+
+=== Lab 4: Users and groups (DEB03) ===
+sudo samba-tool user create anna
+sudo samba-tool group add IT
+sudo samba-tool group addmembers IT anna
+sudo samba-tool domain passwordsettings set --min-pwd-length=12
+Lock an account:
+sudo samba-tool user disable anna
+Unlock it again for Lab 5:
+sudo samba-tool user enable anna
+
+=== Lab 5: Join Windows 11 ===
+You need Windows 11 Pro. PowerShell as administrator:
+Set-DnsClientServerAddress -InterfaceAlias Ethernet `
+    -ServerAddresses 192.168.10.72
+Add-Computer -DomainName smb.homelabit.local -Restart
+
+DEB03:
+sudo samba-tool computer list
+  Result: WIN11-01$

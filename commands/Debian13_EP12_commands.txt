@@ -1,0 +1,98 @@
+Debian 13 Home Lab - Episode 12: Scan and detect
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/0Rh81_OTZDA
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+Scan only your own server. 4 GB memory for this episode, because ClamAV needs a lot.
+
+=== Lab 1: Lynis ===
+sudo apt install lynis
+sudo lynis audit system
+sudo lynis show details SSH-7408
+Only warnings and suggestions:
+sudo grep -E "^(warning|suggestion)" \
+      /var/log/lynis-report.dat
+
+=== Lab 2: OpenSCAP ===
+Load a new list before each scan.
+sudo apt install openscap-scanner bzip2
+U=https://www.debian.org/security/oval
+wget $U/oval-definitions-trixie.xml.bz2
+bzip2 -d oval-definitions-trixie.xml.bz2
+oscap oval eval --report report.html \
+      oval-definitions-trixie.xml
+Your computer:
+scp deb01:report.html .
+
+=== Lab 3: AIDE ===
+The first photo:
+sudo apt install aide
+sudo aideinit
+sudo cp /var/lib/aide/aide.db.new \
+      /var/lib/aide/aide.db
+Compare:
+sudo aide --check --config /etc/aide/aide.conf
+After an update, a new photo:
+sudo aide --update --config /etc/aide/aide.conf
+sudo cp /var/lib/aide/aide.db.new /var/lib/aide/aide.db
+Keep a copy of the photo on another machine.
+
+=== Lab 4: RKHunter ===
+Online updates are off in Debian. Keep it like that.
+sudo apt install rkhunter
+File /etc/default/rkhunter:
+CRON_DAILY_RUN="yes"
+
+sudo rkhunter --config-check
+sudo rkhunter --propupd
+sudo rkhunter --check --sk
+After updates, run --propupd again.
+
+=== Lab 5: ClamAV ===
+sudo apt install clamav clamav-freshclam
+sudo systemctl status clamav-freshclam
+EICAR is a harmless test file:
+wget https://secure.eicar.org/eicar.com.txt
+clamscan -r -i ~
+Move bad files away:
+sudo mkdir /srv/quarantine
+sudo clamscan -r -i --move=/srv/quarantine /home
+
+=== Lab 6: Suricata ===
+sudo apt install suricata jq
+File /etc/suricata/suricata.yaml, change these values:
+HOME_NET: "[192.168.10.0/24]"
+
+af-packet:
+  - interface: ens18
+
+default-rule-path: /var/lib/suricata/rules
+rule-files:
+  - suricata.rules
+
+sudo suricata-update
+sudo systemctl restart suricata
+curl http://testmynids.org/uid/index.html
+sudo tail /var/log/suricata/fast.log
+
+=== Lab 7: Who ran which command? ===
+sudo apt install acct wtmpdb
+last
+sudo lastcomm opsuser
+sudo lastcomm nano
+sudo sa
+
+=== Every night, automatic ===
+File /usr/local/sbin/nightly-check.sh:
+#!/bin/bash
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+R=/var/log/nightly-$(date +%F).log
+{ aide --check --config /etc/aide/aide.conf
+  clamscan -r -i /home
+  lynis audit system --cronjob
+} > "$R" 2>&1
+
+sudo chmod 700 /usr/local/sbin/nightly-check.sh
+echo "30 2 * * * root /usr/local/sbin/nightly-check.sh" | \
+      sudo tee /etc/cron.d/nightly-check

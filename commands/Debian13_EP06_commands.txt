@@ -1,0 +1,84 @@
+Debian 13 Home Lab - Episode 06: Disks, LVM and RAID
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/qJT_oKMxQkQ
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+WARNING: these commands erase disks. Use only new, empty disks, and check name and size with lsblk before each step.
+New disks on DEB01: sdb and sdc (20 GB each, for LVM), sdd and sde (10 GB each, for RAID).
+
+=== Lab 1: Look at your disks ===
+lsblk
+lsblk -f
+Real disks only, not virtual ones:
+sudo hdparm -I /dev/sda
+sudo nvme smart-log /dev/nvme0n1
+
+=== Lab 2: The first LVM volume ===
+sudo pvcreate /dev/sdb /dev/sdc
+sudo vgcreate vg_data /dev/sdb /dev/sdc
+sudo lvcreate -L 8G -n lv_data vg_data
+sudo mkfs.ext4 /dev/vg_data/lv_data
+sudo pvs; sudo vgs; sudo lvs
+
+sudo mkdir /data
+sudo nano /etc/fstab
+  Add this line:
+/dev/vg_data/lv_data /data ext4 defaults,nofail 0 2
+
+sudo systemctl daemon-reload
+sudo mount -a && df -h /data
+Test before you reboot. A mistake in fstab can stop the boot.
+
+=== Lab 3: Make it bigger, live ===
+sudo lvextend -r -L +4G /dev/vg_data/lv_data
+df -h /data
+
+The pool is full? Add a disk (example):
+sudo pvcreate /dev/sdf
+sudo vgextend vg_data /dev/sdf
+
+=== Lab 4: Mirror and stripe ===
+sudo lvcreate --type raid1 -m1 -L 3G \
+      -n lv_mirror vg_data
+sudo lvcreate --type striped -i2 -L 4G \
+      -n lv_stripe vg_data
+sudo lvs -a -o +devices vg_data
+
+=== Lab 5: RAID 1 with mdadm ===
+This deletes sdd and sde completely:
+sudo apt install parted mdadm
+sudo parted -s /dev/sdd mklabel gpt \
+      mkpart primary 0% 100% set 1 raid on
+sudo parted -s /dev/sde mklabel gpt \
+      mkpart primary 0% 100% set 1 raid on
+lsblk /dev/sdd /dev/sde
+
+sudo mdadm --create /dev/md0 --level=1 \
+      --raid-devices=2 /dev/sdd1 /dev/sde1
+cat /proc/mdstat
+  [UU] = both disks are up, [U_] = one disk is missing
+
+sudo mdadm --detail --scan | \
+      sudo tee -a /etc/mdadm/mdadm.conf
+sudo update-initramfs -u
+sudo mkfs.ext4 /dev/md0
+For /etc/fstab, take the UUID (sudo blkid /dev/md0). The name md0 can change.
+
+Practice the emergency:
+sudo mdadm /dev/md0 --fail /dev/sde1
+cat /proc/mdstat
+sudo mdadm /dev/md0 --remove /dev/sde1
+sudo mdadm /dev/md0 --add /dev/sde1
+watch cat /proc/mdstat
+
+=== Lab 6: Quota ===
+Unmount only when nobody works on /data.
+sudo apt install quota
+sudo umount /data
+sudo tune2fs -O quota /dev/vg_data/lv_data
+sudo mount /data
+sudo quotaon -uv /data
+4 GB soft, 5 GB hard (numbers in KB):
+sudo setquota -u opsuser 4000000 5000000 0 0 /data
+sudo repquota -au

@@ -1,0 +1,78 @@
+Debian 13 Home Lab - Episode 22: GlusterFS, part 1
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/BL3nKjPmg2g
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+WARNING: Lab 1 formats the disk sdg on all three servers. Check the name with lsblk first.
+DEB01, DEB02 and DEB03 must know each other by name (DNS or /etc/hosts).
+
+=== Lab 1: Install on all three servers ===
+sudo apt install xfsprogs glusterfs-server
+sudo mkfs.xfs /dev/sdg
+sudo mkdir /glusterfs
+echo "/dev/sdg /glusterfs xfs defaults,nofail 0 2" | \
+      sudo tee -a /etc/fstab
+sudo mount -a && sudo mkdir /glusterfs/dist
+sudo systemctl enable --now glusterd
+sudo ufw allow proto tcp from 192.168.10.0/24 \
+      to any port 24007:24008,49152:60999
+  In fstab, the UUID of the disk is better than sdg.
+
+Only on DEB01:
+sudo gluster peer probe deb02
+sudo gluster peer probe deb03
+sudo gluster peer status
+  Result: Number of Peers: 2
+
+=== Lab 2: The first volume (DEB01) ===
+sudo gluster volume create vol_dist transport tcp \
+      deb01:/glusterfs/dist \
+      deb02:/glusterfs/dist \
+      deb03:/glusterfs/dist
+sudo gluster volume start vol_dist
+sudo gluster volume info vol_dist
+sudo gluster volume status
+
+=== Lab 3: The client (LNX01) ===
+sudo apt install glusterfs-client
+sudo mkdir /mnt/gluster
+sudo mount -t glusterfs deb01:/vol_dist /mnt/gluster
+sudo touch /mnt/gluster/file{01..20}
+
+File /etc/fstab, as one line:
+deb01:/vol_dist /mnt/gluster glusterfs _netdev,backup-volfile-servers=deb02:deb03 0 0
+
+On each server, which files are here? Only look, never write into a brick:
+ls /glusterfs/dist
+
+=== Lab 4: Limits for folders ===
+LNX01:
+sudo mkdir /mnt/gluster/projects
+DEB01:
+sudo gluster volume quota vol_dist enable
+sudo gluster volume quota vol_dist \
+      limit-usage /projects 5GB
+sudo gluster volume quota vol_dist list
+Show the limit in df, and remove it again:
+sudo gluster volume set vol_dist quota-deem-statfs on
+sudo gluster volume quota vol_dist remove /projects
+
+=== Lab 5: Add space while it runs (DEB01) ===
+This second folder is only for practice. It is on the same disk, so it gives no extra space.
+sudo mkdir /glusterfs/dist2
+sudo gluster volume add-brick vol_dist \
+      deb01:/glusterfs/dist2
+sudo gluster volume info vol_dist
+sudo gluster volume rebalance vol_dist start
+sudo gluster volume rebalance vol_dist status
+
+=== Lab 6: Remove without losing data (DEB01) ===
+B=deb01:/glusterfs/dist2
+sudo gluster volume remove-brick vol_dist $B start
+sudo gluster volume remove-brick vol_dist $B status
+  Wait until the status says completed. Never use commit before that.
+sudo gluster volume remove-brick vol_dist $B commit
+
+Only when a server has no bricks any more:
+sudo gluster peer detach deb03

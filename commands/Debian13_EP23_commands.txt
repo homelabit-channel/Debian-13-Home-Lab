@@ -1,0 +1,101 @@
+Debian 13 Home Lab - Episode 23: GlusterFS, part 2
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/9aeVKmUmi0g
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+Start with the three servers from Episode 22. "gluster peer status" must show 2 connected peers.
+
+=== Lab 1: Three copies of every file ===
+On all three servers:
+sudo mkdir /glusterfs/rep
+
+DEB01:
+sudo gluster volume create vol_rep replica 3 \
+      deb01:/glusterfs/rep \
+      deb02:/glusterfs/rep \
+      deb03:/glusterfs/rep
+sudo gluster volume start vol_rep
+sudo gluster volume info vol_rep
+
+LNX01:
+sudo mkdir -p /mnt/rep
+sudo mount -t glusterfs deb01:/vol_rep /mnt/rep
+sudo chmod 1777 /mnt/rep            # only for this lab
+echo hello > /mnt/rep/hello.txt
+
+=== Lab 2: Break it and repair it ===
+LNX01, write every second:
+while true; do date >> /mnt/rep/log; sleep 1; done
+
+Switch off DEB02. Clients can stop for up to 42 seconds. DEB01:
+sudo gluster volume status vol_rep
+sudo gluster volume heal vol_rep info
+Start DEB02 again and look once more. 0 entries on all bricks: everything is repaired.
+sudo gluster volume heal vol_rep info
+
+Health check and settings:
+sudo gluster volume heal vol_rep info summary
+sudo gluster volume heal vol_rep info split-brain
+sudo gluster volume set vol_rep network.ping-timeout 10
+sudo gluster volume profile vol_rep start
+
+=== Lab 3: Dispersed, safe with less space ===
+On all three servers:
+sudo mkdir /glusterfs/disp
+
+DEB01:
+sudo gluster volume create vol_disp disperse 3 redundancy 1 \
+      deb01:/glusterfs/disp \
+      deb02:/glusterfs/disp \
+      deb03:/glusterfs/disp
+sudo gluster volume start vol_disp
+
+LNX01:
+sudo mkdir -p /mnt/disp
+sudo mount -t glusterfs deb01:/vol_disp /mnt/disp
+sudo dd if=/dev/zero of=/mnt/disp/video.mp4 bs=1M count=1024
+ls -lh /mnt/disp/video.mp4          # client: 1.0G
+On a server:
+ls -lh /glusterfs/disp/video.mp4    # brick: 512M
+
+=== Lab 4: NFS with Ganesha (DEB01) ===
+Keep NFS-Ganesha inside the lab. It had open security issues in Debian 13 in December 2026.
+sudo systemctl disable --now nfs-server
+sudo apt install nfs-ganesha-gluster
+
+File /etc/ganesha/ganesha.conf:
+EXPORT {
+   Export_Id = 1;
+   Path = "/vol_rep";
+   Pseudo = "/rep";
+   Access_Type = RW;
+   Squash = No_root_squash;
+   SecType = "sys";
+   FSAL { Name = GLUSTER; Hostname = localhost;
+        Volume = "vol_rep"; }
+}
+
+sudo systemctl restart nfs-ganesha
+sudo ufw allow from 192.168.10.0/24 to any port 2049 proto tcp
+Any NFS client:
+sudo mkdir -p /mnt/nfs && sudo mount -t nfs4 deb01:/rep /mnt/nfs
+
+=== Lab 5: Windows with Samba (DEB01) ===
+sudo apt install samba samba-vfs-glusterfs
+
+Add to /etc/samba/smb.conf:
+[gluster]
+  path = /
+  vfs objects = glusterfs
+  glusterfs:volume = vol_rep
+  glusterfs:volfile_server = localhost
+  kernel share modes = no
+  read only = no
+  valid users = opsuser
+
+sudo smbpasswd -a opsuser
+sudo systemctl restart smbd
+sudo ufw allow from 192.168.10.0/24 to any port 445 proto tcp
+Windows: \\192.168.10.70\gluster
+The user needs write rights in the volume: use chown on the client.

@@ -1,0 +1,48 @@
+Debian 13 Home Lab - Episode 01: Download and install
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/RKim7FSzz94
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+=== Lab 1: Download (any Linux shell) ===
+A newer 13.x is fine: change the number. Download only from debian.org.
+URL=https://cdimage.debian.org/debian-cd/current/amd64/iso-cd
+wget $URL/debian-13.8.0-amd64-netinst.iso
+wget $URL/SHA512SUMS
+wget $URL/SHA512SUMS.sign
+
+=== Lab 2: Verify the image ===
+sha512sum -c SHA512SUMS --ignore-missing
+  Result: debian-13.8.0-amd64-netinst.iso: OK
+gpg --keyserver hkps://keyring.debian.org \
+      --recv-keys DA87E80D6294BE9B
+gpg --verify SHA512SUMS.sign SHA512SUMS
+  Result: gpg: Good signature from "Debian CD ..."
+
+Windows PowerShell:
+Get-FileHash file.iso -Algorithm SHA512
+
+=== Lab 3: Boot media ===
+Virtual machine on PVE01: name DEB01, 2 cores, 2048 MB memory, 32 GB disk, VirtIO SCSI, bridge vmbr0
+Real PC: write the image with Fedora Media Writer. This deletes everything on the USB stick.
+
+=== Lab 4: Values for the installer ===
+Host name:      deb01
+Domain name:    homelabit.local
+Locale:         en_US.UTF-8
+IP address:     DHCP for now, fixed in Episode 02
+Normal user:    labadmin
+Disk:           guided, entire disk with LVM, all files in one partition (erases the disk)
+Extra media:    No
+Mirror:         deb.debian.org
+Software:       only "Standard system utilities", no desktop
+GRUB:           Yes, on your main disk
+
+=== Lab 5: First login, five quick checks ===
+cat /etc/debian_version
+uname -r
+hostnamectl
+ip -br addr
+lsblk
+
+Virtual machine? Take a snapshot now. It is your clean starting point.

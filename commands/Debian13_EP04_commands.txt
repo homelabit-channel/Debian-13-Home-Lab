@@ -1,0 +1,77 @@
+Debian 13 Home Lab - Episode 04: Time and SSH
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/BaP99myNUDg
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+=== Lab 1: Check the clock ===
+timedatectl
+timedatectl timesync-status
+systemctl status systemd-timesyncd
+
+=== Lab 2: Time server (DEB01) ===
+Install only one time service on a server.
+sudo apt install chrony
+echo "allow 192.168.10.0/24" | sudo tee \
+      /etc/chrony/conf.d/lab.conf
+sudo systemctl restart chrony
+chronyc sources
+  ^* marks the time server in use. No star yet? Wait one minute.
+
+On a client, file /etc/systemd/timesyncd.conf:
+[Time]
+NTP=192.168.10.70
+
+sudo systemctl restart systemd-timesyncd
+timedatectl timesync-status
+  Result: Server: 192.168.10.70
+Members of a Windows domain use DC01 instead.
+
+=== Lab 3: SSH ===
+DEB01:
+sudo apt install openssh-server
+systemctl status ssh
+
+LNX01 or Windows PowerShell:
+ssh labadmin@192.168.10.70
+ssh labadmin@192.168.10.70 "uptime"
+exit
+
+=== Lab 4: Copy files ===
+Do not forget the colon after the server name.
+scp notes.txt labadmin@192.168.10.70:/tmp/
+scp labadmin@192.168.10.70:/etc/hosts .
+scp -r docs labadmin@192.168.10.70:
+sftp labadmin@192.168.10.70
+
+=== Lab 5: SSH key (LNX01) ===
+ssh-keygen -t ed25519
+ssh-copy-id labadmin@192.168.10.70
+ssh labadmin@192.168.10.70
+  Your own computer asks for the passphrase of the key, not the server.
+
+Windows PowerShell, as one line:
+type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh labadmin@192.168.10.70 "mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys"
+
+Never copy the private key (id_ed25519) to a server or to GitHub.
+
+=== Lab 6: Switch off password login (DEB01) ===
+Keep the first session open until a second login with the key works.
+
+File /etc/ssh/sshd_config.d/10-lab.conf:
+PasswordAuthentication no
+PermitRootLogin no
+
+sudo sshd -t
+sudo systemctl restart ssh
+sudo sshd -T | grep -i passwordauth
+  Result: passwordauthentication no
+
+Short names, on LNX01, file ~/.ssh/config:
+Host deb01
+    HostName 192.168.10.70
+    User labadmin
+    IdentityFile ~/.ssh/id_ed25519
+
+ssh deb01
+scp notes.txt deb01:/tmp/

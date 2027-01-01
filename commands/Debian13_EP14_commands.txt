@@ -1,0 +1,104 @@
+Debian 13 Home Lab - Episode 14: DNS with BIND, part 1
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/M82f8bB0b04
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+DC01 (192.168.10.10) keeps its zone homelabit.local. Our new zone is lab.homelabit.local.
+
+=== Lab 1: Install BIND (DEB01) ===
+sudo apt install bind9 bind9-dnsutils
+
+File /etc/bind/named.conf.options:
+acl lab { 192.168.10.0/24; 10.0.0.0/8; localhost; };
+options {
+  directory "/var/cache/bind";
+  allow-query { lab; };
+  allow-recursion { lab; };
+  forwarders { 9.9.9.9; 1.1.1.1; };
+  validate-except { "homelabit.local"; };
+};
+
+File /etc/bind/named.conf.local:
+zone "homelabit.local" {
+    type forward; forward only;
+    forwarders { 192.168.10.10; };
+};
+
+=== Lab 2: Your own zones ===
+Add to /etc/bind/named.conf.local:
+zone "lab.homelabit.local" {
+    type primary;
+    file "/etc/bind/db.lab";
+};
+zone "10.168.192.in-addr.arpa" {
+    type primary;
+    file "/etc/bind/db.192.168.10";
+};
+
+File /etc/bind/db.lab (the dot at the end means: complete name):
+$TTL 3600
+@ IN SOA deb01.lab.homelabit.local. root.lab.homelabit.local. (
+       2026122201 3600 900 604800 300 )
+@      IN NS  deb01.lab.homelabit.local.
+deb01  IN A   192.168.10.70
+deb02  IN A   192.168.10.71
+deb03  IN A   192.168.10.72
+
+File /etc/bind/db.192.168.10:
+$TTL 3600
+@ IN SOA deb01.lab.homelabit.local. root.lab.homelabit.local. (
+       2026122201 3600 900 604800 300 )
+@   IN NS  deb01.lab.homelabit.local.
+70  IN PTR deb01.lab.homelabit.local.
+71  IN PTR deb02.lab.homelabit.local.
+
+Check, then load:
+sudo named-checkconf
+sudo named-checkzone lab.homelabit.local \
+      /etc/bind/db.lab
+sudo rndc reload
+sudo ufw allow from 192.168.10.0/24 to any port 53
+Then set nameserver 192.168.10.70 on your machines.
+
+=== Lab 3: Test with dig ===
+dig @192.168.10.70 deb02.lab.homelabit.local +short
+dig @192.168.10.70 -x 192.168.10.71 +short
+dig @192.168.10.70 dc01.homelabit.local +short
+dig @192.168.10.70 debian.org
+
+=== Lab 4: Aliases ===
+Change the serial in /etc/bind/db.lab and add three lines:
+       2026122202 3600 900 604800 300 )
+www    IN CNAME deb01
+wiki   IN CNAME deb01
+mail   IN A     192.168.10.70
+
+sudo rndc reload lab.homelabit.local
+dig @192.168.10.70 www.lab.homelabit.local +short
+
+=== Lab 5: At home or on the internet? ===
+At home, only for your own clients:
+recursion yes;
+On the internet, only for your own zone:
+recursion no;
+
+=== Lab 6: Views ===
+With views, every zone must be inside a view: also the two zones from Lab 2 and the forward zone for DC01.
+File /etc/bind/named.conf.local:
+view "internal" {
+   match-clients { lab; };
+   recursion yes;
+   zone "example.com" { type primary; file "/etc/bind/db.int"; };
+   # our zones from Lab 2 go here too
+};
+view "external" {
+   match-clients { any; };
+   allow-query { any; };
+   recursion no;
+   zone "example.com" { type primary; file "/etc/bind/db.ext"; };
+};
+  Write db.int (www is 192.168.10.70) and db.ext (www is 203.0.113.10) like db.lab.
+
+sudo named-checkconf
+sudo rndc reload

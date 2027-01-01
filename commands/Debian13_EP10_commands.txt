@@ -1,0 +1,96 @@
+Debian 13 Home Lab - Episode 10: Certificates and login protection
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/FgNcHuuebGM
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+WARNING: Lab 4 changes the login. Keep one root shell and the Proxmox console open until a normal login works.
+
+=== Lab 1: Your own certificate (DEB01) ===
+sudo openssl req -x509 -newkey rsa:4096 -nodes \
+    -days 365 -subj "/CN=deb01.homelabit.local" \
+    -addext "subjectAltName=DNS:deb01.homelabit.local,IP:192.168.10.70" \
+    -keyout /etc/ssl/private/deb01.key \
+    -out /etc/ssl/certs/deb01.crt
+sudo chmod 600 /etc/ssl/private/deb01.key
+
+Check it:
+openssl x509 -in deb01.crt -noout -text
+openssl x509 -in deb01.crt -noout -enddate
+
+Trust it on a client (copy only deb01.crt, never the key):
+sudo cp deb01.crt /usr/local/share/ca-certificates/
+sudo update-ca-certificates
+
+=== Lab 2: Let's Encrypt ===
+Needs a real public domain. www.example.com is an example. Names with .local are not possible.
+Way 1, port 80 is open:
+sudo apt install certbot
+sudo certbot certonly --standalone \
+      -d www.example.com
+
+Way 2, DNS entry, no open port (cannot renew alone, use a DNS plugin for that):
+sudo certbot certonly --manual \
+      --preferred-challenges dns -d www.example.com
+
+Test the renewal:
+sudo certbot renew --dry-run
+
+=== Lab 3: Password rules ===
+sudo apt install libpam-pwquality
+sudo nano /etc/security/pwquality.conf
+  Content:
+minlen = 12
+minclass = 3
+maxrepeat = 3
+enforce_for_root
+
+Test:
+sudo passwd opsuser
+
+=== Lab 4: Lock an account with faillock ===
+File /etc/security/faillock.conf:
+deny = 5
+unlock_time = 600
+
+File /etc/pam.d/common-auth (the order matters):
+auth required pam_faillock.so preauth
+auth [success=2 default=ignore] pam_unix.so nullok
+auth [default=die] pam_faillock.so authfail
+auth requisite pam_deny.so
+auth required pam_permit.so
+
+Add to /etc/pam.d/common-account:
+account required pam_faillock.so
+
+Test with 5 wrong passwords, then look and unlock:
+su - opsuser
+sudo faillock --user opsuser
+sudo faillock --user opsuser --reset
+su - opsuser
+
+=== Lab 5: Fail2Ban ===
+sudo apt install fail2ban
+File /etc/fail2ban/jail.d/lab.local (ignoreip: put in the address of your own admin PC):
+[DEFAULT]
+bantime = 1h
+findtime = 10m
+ignoreip = 127.0.0.1/8 192.168.10.20
+banaction = ufw
+[sshd]
+enabled = true
+backend = systemd
+maxretry = 3
+
+sudo systemctl restart fail2ban
+sudo fail2ban-client status sshd
+sudo fail2ban-client set sshd unbanip 192.168.10.99
+
+=== Lab 6: ACL ===
+sudo apt install acl
+sudo mkdir /srv/project
+sudo setfacl -m u:opsuser:rx /srv/project
+sudo setfacl -d -m u:opsuser:rX /srv/project
+getfacl /srv/project
+Remove it again:
+sudo setfacl -x u:opsuser /srv/project

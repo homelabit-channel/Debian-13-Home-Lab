@@ -1,0 +1,97 @@
+Debian 13 Home Lab - Episode 17: NFS and iSCSI
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/1CCOpe7zflk
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+WARNING: Lab 5 formats a disk. Check the name with lsblk before you run mkfs.
+DEB01 is the server (192.168.10.70), DEB02 the client (192.168.10.71). Space: /data from Episode 06.
+
+=== Lab 1: NFS server (DEB01) ===
+sudo apt install nfs-kernel-server
+sudo mkdir -p /data/share
+sudo chown labadmin:labadmin /data/share
+
+File /etc/exports (no space between the address and the bracket):
+/data/share 192.168.10.0/24(rw,sync,no_subtree_check)
+
+sudo exportfs -ra
+sudo exportfs -v
+sudo ufw allow from 192.168.10.0/24 to any port 2049 proto tcp
+
+=== Lab 2: NFS client (DEB02) ===
+sudo apt install nfs-common
+sudo mkdir /mnt/share
+sudo mount -t nfs4 192.168.10.70:/data/share /mnt/share
+df -hT /mnt/share
+
+File /etc/fstab, as one line:
+192.168.10.70:/data/share /mnt/share nfs4 _netdev,x-systemd.automount 0 0
+
+"Permission denied"? NFS looks at the user number. It must be the same on both:
+id opsuser
+
+=== Lab 3: Fine rights ===
+DEB02:
+sudo apt install nfs4-acl-tools
+nfs4_getfacl /mnt/share
+nfs4_setfacl -a A::1001:RX /mnt/share
+DEB01, the same right seen from the server:
+getfacl /data/share
+
+=== Lab 4: iSCSI target (DEB01) ===
+sudo apt install targetcli-fb
+sudo mkdir -p /data/iscsi
+sudo targetcli
+
+Inside targetcli (choose your own password, 12 to 16 characters):
+backstores/fileio create disk01 /data/iscsi/disk01.img 10G
+iscsi/ create iqn.2026-12.local.homelabit:deb01
+cd iscsi/iqn.2026-12.local.homelabit:deb01/tpg1
+luns/ create /backstores/fileio/disk01
+set attribute authentication=1
+acls/ create iqn.2026-12.local.homelabit:deb02
+cd acls/iqn.2026-12.local.homelabit:deb02
+set auth userid=deb02 password=(12 to 16 characters)
+exit
+
+sudo systemctl enable rtslib-fb-targetctl
+sudo ufw allow from 192.168.10.0/24 to any port 3260 proto tcp
+
+=== Lab 5: Connect the disk (DEB02) ===
+sudo apt install open-iscsi
+echo "InitiatorName=iqn.2026-12.local.homelabit:deb02" | \
+      sudo tee /etc/iscsi/initiatorname.iscsi
+sudo nano /etc/iscsi/iscsid.conf
+  Set these lines:
+node.startup = automatic
+node.session.auth.authmethod = CHAP
+node.session.auth.username = deb02
+node.session.auth.password = ...
+
+sudo systemctl restart iscsid
+sudo iscsiadm -m discovery -t sendtargets -p 192.168.10.70
+sudo iscsiadm -m node --login
+lsblk
+  The new disk is sdb here. It can be another name on your server!
+sudo mkdir /mnt/disk
+sudo mkfs.ext4 /dev/sdb && sudo mount /dev/sdb /mnt/disk
+
+Before you stop:
+sudo umount /mnt/disk
+sudo iscsiadm -m node --logout
+
+=== Lab 6: The other tool, tgt ===
+Only for learning, on a server without targetcli. Both use port 3260.
+sudo apt install tgt
+sudo mkdir -p /data/iscsi
+sudo truncate -s 5G /data/iscsi/disk02.img
+
+File /etc/tgt/conf.d/disk02.conf (use your own PASSWORD):
+<target iqn.2026-12.local.homelabit:disk02>
+  backing-store /data/iscsi/disk02.img
+  initiator-address 192.168.10.71
+  incominguser deb02 PASSWORD
+</target>
+
+sudo tgt-admin --update ALL && sudo tgt-admin --show

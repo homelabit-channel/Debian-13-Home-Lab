@@ -1,0 +1,98 @@
+Debian 13 Home Lab - Episode 02: Initial settings
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/jnP6QAhNy4k
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+Keep the Proxmox console ready. It works without network.
+
+=== Root session ===
+su -        (clean root session, all commands work)
+exit        (back to your normal user)
+
+=== Lab 1: Users (DEB01, as root) ===
+adduser opsuser
+id opsuser
+deluser opsuser
+  Or remove the user together with the files:
+deluser --remove-home opsuser
+
+Limit who can become root:
+usermod -aG adm labadmin
+nano /etc/pam.d/su
+  Before: # auth required pam_wheel.so
+  After:
+auth required pam_wheel.so group=adm
+Keep your root session open and test in a second console.
+
+=== Lab 2: Aliases ===
+File /etc/profile.d/aliases.sh:
+alias ll='ls -lh --color=auto'
+alias ports='ss -tulpn'
+alias failed='systemctl --failed'
+
+Load it:
+source /etc/profile.d/aliases.sh
+ll /etc
+
+=== Lab 3: Fixed IP address ===
+ip -br link
+  Your card can have another name than ens18. Use exactly what ip shows.
+
+File /etc/network/interfaces, before:
+allow-hotplug ens18
+iface ens18 inet dhcp
+
+After:
+allow-hotplug ens18
+iface ens18 inet static
+    address 192.168.10.70/24
+    gateway 192.168.10.1
+
+File /etc/resolv.conf (check it again after the reboot):
+search homelabit.local
+nameserver 192.168.10.10
+
+Reboot, then test:
+ip -br addr
+ping -c 3 192.168.10.1
+ping -c 3 debian.org
+
+=== Lab 4: Host name ===
+hostnamectl set-hostname deb01
+hostnamectl
+
+File /etc/hosts (full name first, short name second):
+127.0.0.1      localhost
+192.168.10.70  deb01.homelabit.local  deb01
+
+hostname -f
+  Result: deb01.homelabit.local
+
+=== Lab 5: Services ===
+systemctl list-units --type=service
+systemctl status cron
+systemctl restart cron
+systemctl --failed
+
+Turn off what you do not use (NAME is the service):
+systemctl stop NAME
+systemctl disable --now NAME
+systemctl mask NAME
+Keep AppArmor on.
+
+=== Lab 6: Text mode or desktop ===
+systemctl get-default
+systemctl set-default multi-user.target
+
+=== Lab 7: Vim ===
+apt install vim
+
+File ~/.vimrc:
+syntax on
+set number
+set hlsearch
+set expandtab tabstop=2 shiftwidth=2
+set mouse=
+
+In Vim: i = write, Esc = stop writing, :wq = save and leave, :q! = leave, do not save

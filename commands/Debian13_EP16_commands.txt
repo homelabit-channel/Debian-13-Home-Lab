@@ -1,0 +1,98 @@
+Debian 13 Home Lab - Episode 16: DHCP: Kea and Dnsmasq
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/-r2mbs8UzXg
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+WARNING: only one DHCP server in one network. We use the inner network 10.10.10.0/24 on ens19 (bridge vmbr1, no uplink), so your home network is not disturbed.
+DEB01 ens19 has the fixed address 10.10.10.1.
+
+=== Lab 1: Kea (DEB01) ===
+sudo apt install kea-dhcp4-server
+
+File /etc/kea/kea-dhcp4.conf:
+{ "Dhcp4": {
+   "interfaces-config": { "interfaces": [ "ens19" ] },
+   "control-socket": { "socket-type": "unix",
+     "socket-name": "/run/kea/kea4-ctrl-socket" },
+   "lease-database": { "type": "memfile" },
+   "valid-lifetime": 3600,
+   "subnet4": [ {
+     "id": 1, "subnet": "10.10.10.0/24",
+     "pools": [ { "pool": "10.10.10.100 - 10.10.10.200" } ],
+     "option-data": [
+       { "name": "routers", "data": "10.10.10.1" },
+       { "name": "domain-name-servers",
+         "data": "192.168.10.70, 192.168.10.71" } ]
+   } ]
+} }
+
+sudo kea-dhcp4 -t /etc/kea/kea-dhcp4.conf
+sudo systemctl restart kea-dhcp4-server
+sudo ufw allow in on ens19 to any port 67 proto udp
+sudo journalctl -u kea-dhcp4-server -n 20
+
+=== Lab 2: The client (DEB02) ===
+File /etc/network/interfaces:
+allow-hotplug ens19
+iface ens19 inet dhcp
+
+sudo ifup ens19
+ip -br addr show ens19
+
+DEB01, who has which address?
+sudo cat /var/lib/kea/kea-leases4.csv
+
+=== Lab 3: Always the same address (DEB01) ===
+bc:24:11:aa:bb:cc is an example. Use the MAC address of your own card.
+In the subnet, after "option-data" (do not forget the comma):
+     "option-data": [ ... ],
+     "reservations": [
+       { "hw-address": "bc:24:11:aa:bb:cc",
+         "ip-address": "10.10.10.50",
+         "hostname": "printer01" } ]
+
+sudo kea-dhcp4 -t /etc/kea/kea-dhcp4.conf
+sudo systemctl restart kea-dhcp4-server
+
+DEB02:
+ip link show ens19
+sudo ifdown ens19 && sudo ifup ens19
+
+=== Lab 4: The Kea API (DEB01) ===
+Set a password when the installation asks for it.
+sudo apt install kea-ctrl-agent jq
+sudo cat /etc/kea/kea-api-password
+sudo systemctl restart kea-ctrl-agent
+
+Use your own password instead of PASSWORD:
+curl -s -u kea-api:PASSWORD http://127.0.0.1:8000/ \
+    -H "Content-Type: application/json" \
+    -d '{"command":"list-commands","service":["dhcp4"]}' | jq
+
+=== Lab 5: Dnsmasq ===
+Stop Kea on DEB01:
+sudo systemctl disable --now kea-dhcp4-server
+
+DEB02: give ens19 the fixed address 10.10.10.2/24 first. BIND must be off because of port 53. The client is another machine on vmbr1.
+sudo systemctl stop named
+sudo apt install dnsmasq
+
+File /etc/dnsmasq.d/lab.conf:
+interface=ens19
+bind-interfaces
+domain=inner.homelabit.local
+dhcp-range=10.10.10.100,10.10.10.200,1h
+dhcp-option=option:router,10.10.10.1
+dhcp-host=bc:24:11:aa:bb:cc,printer01,10.10.10.50
+server=192.168.10.70
+
+sudo dnsmasq --test && sudo systemctl restart dnsmasq
+  Leases: /var/lib/misc/dnsmasq.leases
+
+=== Lab 6: No address? ===
+ip -br addr
+sudo journalctl -u kea-dhcp4-server -f
+sudo tcpdump -ni ens19 port 67 or port 68
+sudo nmap --script broadcast-dhcp-discover -e ens19
+169.254.x.x means: no DHCP server answered.

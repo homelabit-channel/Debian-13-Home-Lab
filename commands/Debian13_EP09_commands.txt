@@ -1,0 +1,104 @@
+Debian 13 Home Lab - Episode 09: Firewall and network tools
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/qlfnmksv_Bw
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+WARNING: a firewall can lock you out. Keep the Proxmox console ready.
+Second card ens19 on both servers. Never use UFW and nftables on the same server.
+
+=== Lab 1: UFW (DEB01) ===
+Allow SSH before you enable it:
+sudo apt install ufw
+sudo ufw allow OpenSSH
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw enable
+sudo ufw status verbose
+Test a second login now.
+
+=== Lab 2: Open only what you need ===
+sudo ufw allow from 192.168.10.0/24 to any port 123 proto udp
+sudo ufw allow from 192.168.10.71 to any port 514 proto tcp
+sudo ufw allow from 192.168.10.20 to any port 9090 proto tcp
+sudo ufw limit OpenSSH
+
+sudo ufw status numbered
+sudo ufw delete 3
+  After each delete, the numbers change. List them again.
+sudo journalctl -k -g "UFW BLOCK"
+sudo ss -tulpn
+
+=== Lab 3: DEB01 as a small router ===
+ens19 on DEB01 is the inner network: 10.10.10.1/24 on bridge vmbr1.
+
+File /etc/default/ufw:
+DEFAULT_FORWARD_POLICY="ACCEPT"
+
+File /etc/ufw/sysctl.conf:
+net/ipv4/ip_forward=1
+
+Top of /etc/ufw/before.rules:
+*nat
+:POSTROUTING ACCEPT [0:0]
+-A POSTROUTING -s 10.10.10.0/24 -o ens18 -j MASQUERADE
+COMMIT
+
+sudo ufw reload
+Inner machines use 10.10.10.1 as their gateway.
+
+=== Lab 4: nftables (DEB02) ===
+File /etc/nftables.conf:
+flush ruleset
+table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    ct state established,related accept
+    iif lo accept
+    meta l4proto { icmp, ipv6-icmp } accept
+    ip saddr 192.168.10.0/24 tcp dport 22 accept
+  }
+}
+
+Check it, plan a rescue for two minutes later, then load it:
+sudo nft -c -f /etc/nftables.conf
+sudo systemd-run --on-active=120 \
+      nft flush ruleset
+sudo nft -f /etc/nftables.conf
+sudo nft list ruleset
+
+A new login works? Stop the rescue and keep the rules:
+sudo systemctl stop run-*.timer
+sudo systemctl enable nftables
+Locked out? Wait two minutes, the rescue opens the door.
+
+=== Lab 5: Two cards, one address (DEB02, on the console) ===
+In Proxmox, connect both cards of DEB02 to the same bridge.
+sudo apt install ifenslave
+
+File /etc/network/interfaces (delete the old ens18 lines):
+auto bond0
+iface bond0 inet static
+    address 192.168.10.71/24
+    gateway 192.168.10.1
+    bond-slaves ens18 ens19
+    bond-mode active-backup
+    bond-miimon 100
+    bond-primary ens18
+
+Reboot, then check:
+cat /proc/net/bonding/bond0
+
+=== Lab 6: Network speed ===
+sudo apt install iperf3        (on both servers)
+DEB01:
+sudo ufw allow from 192.168.10.71 to any port 5201
+iperf3 -s
+
+DEB02:
+iperf3 -c 192.168.10.70
+iperf3 -c 192.168.10.70 -R
+iperf3 -c 192.168.10.70 -P 4
+
+=== Locked out of DEB01? (Proxmox console) ===
+sudo ufw disable

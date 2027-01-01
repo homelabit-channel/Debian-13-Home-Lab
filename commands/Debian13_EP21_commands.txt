@@ -1,0 +1,110 @@
+Debian 13 Home Lab - Episode 21: File sync and DRBD
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/Roc-64u7b0g
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+WARNING: rsync --delete and DRBD can erase data. Look first with --dry-run, and check the disk name with lsblk.
+DEB01 needs root access with a key to DEB02 for Lab 1 and 2, and DEB02 to DEB01 for the backup. In the SSH configuration of the target server:
+PermitRootLogin prohibit-password
+In a real setup, the production server must have no root key for the backup server.
+
+=== Lab 1: rsync ===
+sudo apt install rsync        # on both servers
+DEB01, first look, then copy (the last slash is important):
+sudo rsync -avh --dry-run --delete --mkpath \
+      /data/share/ deb02:/backup/share/
+sudo rsync -avh --delete --mkpath \
+      /data/share/ deb02:/backup/share/
+Leave out some files, limit the speed:
+sudo rsync -avh --exclude="*.tmp" --bwlimit=20M \
+      --mkpath /data/ deb02:/backup/data/
+
+A real backup, DEB02, file /usr/local/sbin/backup.sh:
+#!/bin/bash
+set -e
+D=/backup/deb01; T=$(date +%F)
+mkdir -p $D
+rsync -aH --delete --link-dest=$D/latest \
+    root@deb01:/data/ $D/$T/
+ln -sfn $D/$T $D/latest
+# keep the newest 30 folders
+ls -d $D/20* | head -n -30 | xargs -r rm -rf
+
+sudo chmod 750 /usr/local/sbin/backup.sh
+sudo /usr/local/sbin/backup.sh        # first run by hand
+echo "15 1 * * * root /usr/local/sbin/backup.sh" | \
+      sudo tee /etc/cron.d/backup
+
+=== Lab 2: Lsyncd (DEB01) ===
+sudo apt install lsyncd
+sudo mkdir -p /etc/lsyncd /var/log/lsyncd /srv/www
+
+File /etc/lsyncd/lsyncd.conf.lua:
+settings {
+   logfile = "/var/log/lsyncd/lsyncd.log",
+   statusFile = "/var/log/lsyncd/status.log" }
+sync { default.rsyncssh,
+   source = "/srv/www",
+   host = "192.168.10.71",
+   targetdir = "/srv/www",
+   delay = 5,
+   rsync = { archive = true } }
+
+sudo systemctl restart lsyncd
+sudo touch /srv/www/test && sleep 10 && \
+      ssh deb02 ls /srv/www
+Do not change files on DEB02. The next sync overwrites them.
+
+=== Lab 3: Syncthing (DEB01) ===
+sudo apt install syncthing
+sudo systemctl enable --now syncthing@labadmin
+sudo ufw allow from 192.168.10.0/24 to any port 22000 proto tcp
+Your computer:
+ssh -N -L 8385:localhost:8384 deb01
+Browser: http://localhost:8385
+Set a password for the web page, and switch on versioning.
+
+=== Lab 4: DRBD ===
+One empty 10 GB disk (sdf here) on both servers.
+Both servers:
+sudo apt install drbd-utils
+
+Both servers, file /etc/drbd.d/r0.res (the same file, use your own shared-secret):
+resource r0 {
+  net { protocol C; cram-hmac-alg sha1; shared-secret "..."; }
+  on deb01 {
+    address 192.168.10.70:7788;
+    volume 0 { device /dev/drbd0; disk /dev/sdf;
+               meta-disk internal; } }
+  on deb02 {
+    address 192.168.10.71:7788;
+    volume 0 { device /dev/drbd0; disk /dev/sdf;
+               meta-disk internal; } }
+}
+
+Both servers:
+sudo modprobe drbd
+sudo drbdadm create-md r0
+sudo ufw allow from 192.168.10.0/24 to any port 7788 proto tcp
+sudo systemctl enable --now drbd
+
+Only on DEB01, the good side:
+sudo drbdadm -- --overwrite-data-of-peer \
+      primary r0
+cat /proc/drbd
+sudo mkfs.ext4 /dev/drbd0
+sudo mkdir -p /srv/drbd
+sudo mount /dev/drbd0 /srv/drbd
+echo hello | sudo tee /srv/drbd/test
+
+Switch to the other server. DEB01:
+sudo umount /srv/drbd
+sudo drbdadm secondary r0
+DEB02:
+sudo drbdadm primary r0
+sudo mkdir -p /srv/drbd
+sudo mount /dev/drbd0 /srv/drbd
+cat /srv/drbd/test
+  Result: hello
+Never make both servers primary with a normal file system.

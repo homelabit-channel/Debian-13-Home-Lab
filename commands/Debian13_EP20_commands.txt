@@ -1,0 +1,167 @@
+Debian 13 Home Lab - Episode 20: OpenLDAP
+Home Lab IT Channel (@HomeLabIT)
+Video: https://youtu.be/oQXGyOQsw98
+All names, addresses and users are lab examples. Change them to fit your lab.
+Before you start: make a snapshot. These labs were not tested step by step on a lab machine yet.
+
+The client test in Lab 3 works only after Lab 4 (TLS). DEB02 needs its own certificate.
+Never publish real password hashes. {SSHA}... is a placeholder for the text from slappasswd.
+
+=== Lab 1: Install OpenLDAP (DEB01) ===
+sudo apt install slapd ldap-utils
+sudo dpkg-reconfigure slapd
+  Omit OpenLDAP server configuration?  No
+  DNS domain name:  homelabit.local
+  Organization name:  Home Lab IT
+sudo slapcat
+sudo ufw allow from 192.168.10.0/24 to any port 389,636 proto tcp
+
+=== Lab 2: Branches, user and group ===
+File base.ldif (keep the empty line between two entries):
+dn: ou=People,dc=homelabit,dc=local
+objectClass: organizationalUnit
+ou: People
+
+dn: ou=Groups,dc=homelabit,dc=local
+objectClass: organizationalUnit
+ou: Groups
+
+ldapadd -x -D cn=admin,dc=homelabit,dc=local -W \
+      -f base.ldif
+
+Make the password hash:
+slappasswd
+
+File anna.ldif:
+dn: uid=anna,ou=People,dc=homelabit,dc=local
+objectClass: inetOrgPerson
+objectClass: posixAccount
+objectClass: shadowAccount
+uid: anna
+cn: Anna Example
+sn: Example
+mail: anna@example.com
+uidNumber: 10001
+gidNumber: 10000
+homeDirectory: /home/anna
+loginShell: /bin/bash
+userPassword: {SSHA}...
+
+dn: cn=labusers,ou=Groups,dc=homelabit,dc=local
+objectClass: posixGroup
+cn: labusers
+gidNumber: 10000
+memberUid: anna
+
+ldapadd -x -D cn=admin,dc=homelabit,dc=local -W -f anna.ldif
+ldapsearch -x -b dc=homelabit,dc=local "(uid=anna)"
+
+=== Lab 3: Log in with LDAP (LNX01) ===
+sudo apt install sssd-ldap libnss-sss libpam-sss
+
+File /etc/sssd/sssd.conf:
+[sssd]
+domains = lab
+services = nss, pam
+[domain/lab]
+id_provider = ldap
+auth_provider = ldap
+ldap_uri = ldaps://deb01.homelabit.local
+ldap_search_base = dc=homelabit,dc=local
+cache_credentials = true
+
+sudo chmod 600 /etc/sssd/sssd.conf
+sudo pam-auth-update --enable mkhomedir
+sudo systemctl restart sssd
+getent passwd anna
+
+=== Lab 4: TLS (DEB01) ===
+Clients must trust the certificate (Episode 10).
+sudo mkdir /etc/ldap/tls
+sudo cp /etc/ssl/certs/deb01.crt /etc/ldap/tls/
+sudo cp /etc/ssl/private/deb01.key /etc/ldap/tls/
+sudo chown -R openldap:openldap /etc/ldap/tls
+
+File tls.ldif:
+dn: cn=config
+changetype: modify
+add: olcTLSCertificateFile
+olcTLSCertificateFile: /etc/ldap/tls/deb01.crt
+-
+add: olcTLSCertificateKeyFile
+olcTLSCertificateKeyFile: /etc/ldap/tls/deb01.key
+
+sudo ldapmodify -Y EXTERNAL -H ldapi:/// -f tls.ldif
+sudo nano /etc/default/slapd
+  Set this line:
+SLAPD_SERVICES="ldap:/// ldapi:/// ldaps:///"
+sudo systemctl restart slapd
+ldapsearch -x -H ldaps://deb01.homelabit.local -b "" -s base
+
+=== Lab 5: A live copy on DEB02 ===
+DEB02 first: install slapd with the same answers as in Lab 1, and set up TLS as in Lab 4 with its own certificate.
+
+DEB01, file provider.ldif:
+dn: cn=module{0},cn=config
+changetype: modify
+add: olcModuleLoad
+olcModuleLoad: syncprov
+
+dn: olcOverlay=syncprov,olcDatabase={1}mdb,cn=config
+changetype: add
+objectClass: olcOverlayConfig
+objectClass: olcSyncProvConfig
+olcOverlay: syncprov
+
+sudo ldapmodify -Y EXTERNAL -H ldapi:/// -f provider.ldif
+
+DEB01, file reader.ldif:
+dn: cn=reader,dc=homelabit,dc=local
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+userPassword: {SSHA}...
+
+ldapadd -x -D cn=admin,dc=homelabit,dc=local -W -f reader.ldif
+
+DEB01, file acl.ldif (without it, DEB02 gets no passwords):
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+add: olcAccess
+olcAccess: {0}to attrs=userPassword
+  by dn.exact="cn=reader,dc=homelabit,dc=local" read
+  by * break
+
+sudo ldapmodify -Y EXTERNAL -H ldapi:/// -f acl.ldif
+
+DEB02, file consumer.ldif (credentials: the password of cn=reader):
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+add: olcSyncRepl
+olcSyncRepl: rid=001 provider=ldaps://deb01.homelabit.local
+  type=refreshAndPersist retry="30 +" bindmethod=simple
+  binddn="cn=reader,dc=homelabit,dc=local" credentials=...
+  searchbase="dc=homelabit,dc=local"
+  tls_cacert=/etc/ssl/certs/ca-certificates.crt
+
+sudo ldapmodify -Y EXTERNAL -H ldapi:/// -f consumer.ldif
+
+Test the copy:
+ldapsearch -x -H ldaps://deb02.homelabit.local -b dc=homelabit,dc=local "(uid=anna)"
+ldapsearch -x -H ldaps://deb01.homelabit.local -b dc=homelabit,dc=local -s base contextCSN
+ldapsearch -x -H ldaps://deb02.homelabit.local -b dc=homelabit,dc=local -s base contextCSN
+  The same contextCSN on both servers means: in sync.
+
+On LNX01, both servers in /etc/sssd/sssd.conf, then restart sssd:
+ldap_uri = ldaps://deb01.homelabit.local, ldaps://deb02.homelabit.local
+DEB01 off, the login still works:
+sudo systemctl stop slapd
+Start it again:
+sudo systemctl start slapd
+
+=== Lab 6: LDAP Account Manager (DEB01) ===
+sudo apt install ldap-account-manager
+Browser: http://192.168.10.70/lam (no HTTPS yet, open it only for your admin network)
+LAM configuration, default password: lam (change it at once)
+  Server address:  ldap://localhost:389
+  Tree suffix:  dc=homelabit,dc=local
+  Valid users:  cn=admin,dc=homelabit,dc=local
